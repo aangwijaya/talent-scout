@@ -17,3 +17,13 @@
 /design-refs/relate-videos/
 *:Zone.Identifier
 __pycache__/
+
+# Private: the blueprints and the LinkedIn media stay local, never on GitHub
+/BLUEPRINT.md
+/BLUEPRINT-ENTERPRISE.md
+/media/linkedin/
+/media/linkedin-workflow/
+/media/linkedin-workflow-enterprise/
+/media/carousel-product/
+/media/carousel-workflow/
+/media/carousel-v2.css
