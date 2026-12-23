@@ -47,6 +47,9 @@ def mode(cfg):
 
 
 def image_tag(repo):
+    if repo == "codex":
+        digest = hashlib.sha256((IMAGES / "Codex.Containerfile").read_bytes() + image_tag("client").encode()).hexdigest()[:12]
+        return f"localhost/talent-scout-codex:{digest}"
     digest = hashlib.sha256((IMAGES / "Containerfile").read_bytes() + repo.encode()).hexdigest()[:12]
     return f"localhost/talent-scout-{repo}:{digest}"
 
@@ -61,6 +64,11 @@ def require_image(repo):
 
 
 def build(repo):
+    if repo == "codex":
+        require_image("client")
+        subprocess.run([PODMAN, "build", "--build-arg", "CLIENT=" + image_tag("client"),
+                        "-t", image_tag(repo), "-f", str(IMAGES / "Codex.Containerfile"), str(IMAGES)], check=True)
+        return
     subprocess.run([PODMAN, "build", "--target", repo, "-t", image_tag(repo), "-f", str(IMAGES / "Containerfile"),
                     str(IMAGES)], check=True)
 
