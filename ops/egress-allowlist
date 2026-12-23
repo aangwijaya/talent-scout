@@ -8,3 +8,7 @@ github.com
 proxy.golang.org
 sum.golang.org
 registry.npmjs.org
+
+# Dedicated ChatGPT worker
+chatgpt.com
+auth.openai.com

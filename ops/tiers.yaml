@@ -52,3 +52,6 @@ secret_store: files
 # and only a contract-change whose Decision this account wrote. It looks at GitHub every poll_sec seconds.
 human_login: aangwijaya
 poll_sec: 90
+
+# Client-only ChatGPT pilot. Leave disabled until the dedicated login passes smoke testing.
+codex_enabled: false

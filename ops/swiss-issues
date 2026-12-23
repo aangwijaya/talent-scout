@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Validate the local Swiss Paper series. --publish uses only the runner's agent identity."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+OPS = Path(__file__).resolve().parent
+sys.path.insert(0, str(OPS))
+from lib import REPOS, parse_node_block, config
+import creds
+import identity
+
+repo = REPOS["client"]
+drafts = sorted((OPS.parent / "docs/swiss-paper/issues").glob("*.md"))
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--publish", action="store_true")
+args = parser.parse_args()
+env = {"PATH": os.environ["PATH"], "GH_PROMPT_DISABLED": "1"}
+if args.publish:
+    cfg = config()
+    token = (identity.token("agent", [repo], cfg) if identity.mode(cfg) == "apps"
+             else creds.read("agent-gh-token", cfg).strip())
+    if not token:
+        sys.exit("Missing agent token")
+    env["GH_TOKEN"] = token
+
+def api(endpoint, data=None):
+    cmd = ["gh", "api", f"repos/{repo}/"+endpoint]
+    if data is not None:
+        cmd += ["--method", "POST", "--input", "-"]
+    return json.loads(subprocess.check_output(cmd, env=env, text=True,
+                      input=None if data is None else json.dumps(data)))
+
+if len(drafts) != 9:
+    sys.exit("Expected nine issue drafts")
+seen = {}
+if args.publish:
+    page = 1
+    while True:
+        batch = api(f"issues?state=all&per_page=100&page={page}")
+        for issue in batch:
+            if "pull_request" not in issue:
+                seen[issue["title"]] = issue["number"]
+        if len(batch) < 100:
+            break
+        page += 1
+    if "agent:codex" not in [v["name"] for v in api("labels?per_page=100")]:
+        api("labels", {"name":"agent:codex","color":"5423e7","description":"Isolated Codex client worker"})
+
+ids = {}
+for i, draft in enumerate(drafts):
+    title, body = draft.read_text().strip().split("\n", 1)
+    title = title.removeprefix("# ")
+    for n, number in ids.items():
+        body = body.replace(f"@SP{n:02}", f"client#{number}")
+    node = parse_node_block(body)
+    if not node or not node.get("fence") or not node.get("checks") or "@SP" in body:
+        sys.exit(f"Invalid draft {draft}")
+    labels = ["agent:codex" if i else "agent:human", "type:feat" if i else "type:chore", "status:todo"]
+    if args.publish and title not in seen:
+        seen[title] = api("issues", {"title":title,"body":body,"labels":labels})["number"]
+    ids[i] = seen.get(title, i)
+    print("client#"+str(ids[i]) if args.publish else draft.name, title, node["blocked_by"])

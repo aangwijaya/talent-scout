@@ -344,3 +344,7 @@ Agents never use your `gh` login. `ops/run` gives them their own token and an al
 - **PRs come from `ts-orchestrator[bot]`.** You approve them, then merge.
 - **The orchestrator can't edit CI or branch rules.** A node that needs that is escalated to you.
 - **Not covered here:** OpenCode's own login (`~/.local/share/opencode/auth.json`) stays where OpenCode keeps it. The sandbox still gets only a throwaway copy of it per run.
+
+## Swiss Paper client pilot
+
+See [the pilot runbook](docs/swiss-paper/README.md). The agent:codex label is opt-in and client-only. Its reviewer is Claude and its verifier is OpenCode in a new verification clone. All Codex PRs and any node with `visual: required` wait for a human visual decision. Existing Claude and OpenCode worker assignments keep their review policy.

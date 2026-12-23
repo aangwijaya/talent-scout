@@ -29,6 +29,7 @@ import creds
 import dispatch
 import identity
 import ledger
+import codex_worker
 import merge_policy
 from checks import feedback, gate, saw_key
 from lib import (AGENT_LOGIN_KEEP, AGENTS, HANDOFF_DIR, HANDOFF_MARK, HOLD_FILE, OPS, PROXY_ENV_KEEP, REPOS, ROOT, STATE,
@@ -185,7 +186,13 @@ def run_agent(agent, prompt, wt, cfg, read_only=False, verify=False):
     # The agent works in its own clone, never the human's worktree. The verifier gets a fresh copy it may
     # break while it sabotages tests; nothing in it comes back.
     work = container.verify_clone(wt, repo, cfg) if verify else container.ensure_clone(wt)
-    if agent == "claude":
+    if agent == "codex":
+        if repo != "client" or verify or read_only or cfg.get("codex_enabled") != "true":
+            raise Stop("Codex is opt-in for client implementation only")
+        container.require_image("codex")
+        cmd = codex_worker.command(cfg, HANDOFF_DIR)
+        prompt += "\nLeave changes in the workspace. The sandbox will commit after a successful handoff."
+    elif agent == "claude":
         tools = ["Read", "Glob", "Grep"] if read_only else VERIFIER_TOOLS if verify else CLAUDE_TOOLS
         dirs = [str(HANDOFF_DIR)] + ([go_mod_cache()] if repo == "server" else [])
         cmd = ["claude", "-p", "--model", cfg["claude_model"], "--effort", cfg["claude_effort"],
@@ -213,12 +220,21 @@ def run_agent(agent, prompt, wt, cfg, read_only=False, verify=False):
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps({"permission": {"external_directory": outside}})
         if agent == "claude":
             env["CLAUDE_CODE_OAUTH_TOKEN"] = container.claude_token()
-        home = stack.enter_context(container.agent_home())
+        if agent == "codex":
+            try:
+                home = codex_worker.login(stack, cfg)
+            except creds.SecretMissing as error:
+                raise Stop(str(error)) from None
+            env["CODEX_HOME"] = "/tmp/codex-home"
+            mounts = [(str(HANDOFF_DIR), "rw"), (f"{home}:/tmp/codex-home:rw", None)]
+        else:
+            home = stack.enter_context(container.agent_home())
+            mounts = container.agent_mounts(work, read_only, HANDOFF_DIR, home)
         env_path = stack.enter_context(container.env_file({**container.container_env(env),
                                                            **container.cache_env(repo)}))
-        mounts = container.agent_mounts(work, read_only, HANDOFF_DIR, home) + container.cache_mounts(repo)
+        mounts += container.cache_mounts(repo)
         box_name = f"ts-{agent}-{Path(wt).name}-{int(time.time())}"
-        cmd = container.podman_argv(repo, cfg, work, cmd, env_path, mounts=mounts, read_only=read_only,
+        cmd = container.podman_argv("codex" if agent == "codex" else repo, cfg, work, cmd, env_path, mounts=mounts, read_only=read_only,
                                     name=box_name)
         env = dict(os.environ)  # for podman itself; the agent sees only the env file
         out = Path(tmp, "out")
@@ -254,7 +270,7 @@ def run_agent(agent, prompt, wt, cfg, read_only=False, verify=False):
                     # What the stopped run spent still counts toward today's budget. Claude reports only
                     # at the end, so it is counted at its whole allowance, the most it could have spent.
                     LAST_COST = round(seen["cost"], 4) if agent == "opencode" else float(cfg["budget_usd"])
-                    LAST_COST_ESTIMATED = agent == "claude"
+                    LAST_COST_ESTIMATED = agent != "opencode"
                     os.killpg(child.pid, signal.SIGTERM)
                     child.wait(30)
                     if box_name:
@@ -270,6 +286,10 @@ def run_agent(agent, prompt, wt, cfg, read_only=False, verify=False):
     reply = "\n".join(seen["text"])
     if agent == "claude":
         reply, LAST_COST, LAST_AGENT_ERROR = claude_result(reply, child.returncode)
+    elif agent == "codex":
+        LAST_COST_ESTIMATED, LAST_COST = True, float(cfg["budget_usd"])
+        if child.returncode:
+            LAST_AGENT_ERROR = "Codex failed. Check dedicated login, egress and sandbox log."
     else:
         LAST_AGENT_ERROR, LAST_COST = seen.get("error"), round(seen["cost"], 4)
     refused = LAST_EGRESS_REFUSED = container.save_egress_log(Path(wt).name, started)
@@ -278,6 +298,16 @@ def run_agent(agent, prompt, wt, cfg, read_only=False, verify=False):
     if not read_only and not verify:
         # The gate, the push and the review read the human's worktree; the agent's commits come
         # back as a bundle with hooks off. Uncommitted changes in the clone stay there.
+        if agent == "codex":
+            if LAST_AGENT_ERROR:
+                raise Stop(LAST_AGENT_ERROR)
+            # Workspace-write protects .git. Commit inside a fresh credentials-free container.
+            saved = container.run_code(
+                "git add -A && (git diff --cached --quiet || git -c core.hooksPath=/dev/null "
+                "-c user.name=Codex -c user.email=codex@localhost commit -m 'Implement client node')",
+                str(work), repo, cfg, timeout=90)
+            if saved.returncode:
+                raise Stop("Could not record Codex changes in sandbox")
         container.import_agent_commits(work, wt, repo, cfg)
     if budget.quota_hit(LAST_AGENT_ERROR):
         raise QuotaHit(LAST_AGENT_ERROR)
@@ -418,7 +448,7 @@ def independent_review(node, wt, cfg):
     REVIEW_UNAVAILABLE = None
     diff = sh(["git", "diff", f"{base_ref(cfg)}...HEAD"], cwd=wt).stdout
     prompt = f"{(OPS / 'prompts/review.md').read_text()}\n\n## Issue\n{node.body}\n\n## Diff\n{diff}"
-    reviewer = "claude" if AGENTS[node.repo] == "opencode" else "opencode"
+    reviewer, _ = codex_worker.roles(node, cfg)
     branch = sh(["git", "branch", "--show-current"], cwd=wt).stdout.strip()
     # The review gets its own, shorter budget: the work is already built, pushed and green.
     review_cfg = {**cfg, "timeout_min": cfg.get("review_timeout_min", cfg["timeout_min"])}
@@ -496,7 +526,7 @@ def verify(node, wt, cfg, findings):
         listed = "\n".join(f"- {f.get('severity')} {f.get('file')}: {f.get('summary')}" for f in findings) or "(none)"
     prompt = (f"{(OPS / 'prompts/verify.md').read_text()}\n\n## Issue\n{node.body}\n\n## Review findings\n{listed}"
               f"\n\n## Diff\n{diff}")
-    agent = cfg.get("verifier_agent", "claude")
+    _, agent = codex_worker.roles(node, cfg)
     branch = sh(["git", "branch", "--show-current"], cwd=wt).stdout.strip()
     verify_cfg = {**cfg, "timeout_min": cfg.get("verify_timeout_min", cfg["timeout_min"])}
     text = ""
@@ -607,7 +637,7 @@ def process(node, cfg):
             set_status(node, "status:review")
             failures = wait_ci(node, branch, cfg)
             audit("ci", node, passed=not failures, failed=[f["saw"] for f in failures] or None)
-        if not failures and result["tier"] >= 2:
+        if not failures and (result["tier"] >= 2 or codex_worker.visual_hold(node)):
             findings = independent_review(node, wt, cfg)
             if findings is None:
                 # The PR is built, pushed and green; a stalled reviewer must not hold it back.
@@ -624,6 +654,8 @@ def process(node, cfg):
         if not failures:
             post_handoff(node, text)
             why = merge_policy.why_not(result["tier"], cfg)
+            if codex_worker.visual_hold(node):
+                why = "manual visual approval required (1440, 390, 320 px). Inspect approved, actual and diff images"
             if why is None and report and report["verdict"] != "merge":
                 why = f"the verifier said {report['verdict']}"
             if why is None and report is None:
@@ -633,7 +665,7 @@ def process(node, cfg):
                 audit("merged", node, by="orchestrator", tier=result["tier"], into=integration(cfg))
                 return print(f"{node.id}: merged into {integration(cfg)}")
             url = gh("pr", "view", branch, "-R", REPOS[node.repo], "--json", "url", "--jq", ".url").strip()
-            reviewed = "green and reviewed" if result["tier"] >= 2 else "green (tier 1: no independent review)"
+            reviewed = "green and reviewed" if findings is not None and not REVIEW_UNAVAILABLE else "green, check review availability"
             escalate(node, f"Tier {result['tier']} PR is {reviewed}.{review_note} It waits for you: {why}. "
                            f"Merge when you agree: {url}", event="ready")
             return print(f"\n>>> {node.id} is ready for you to merge: {url}\n{'   ' + review_note + chr(10) if review_note else ''}"
@@ -812,7 +844,7 @@ def main():
         nodes = load_nodes(ttl=0)
         reconcile(nodes, repo)
         graph = analyze(nodes)
-        ready = [k for k in graph["ready"] if nodes[k].agent in ("claude", "opencode")]
+        ready = [k for k in graph["ready"] if codex_worker.eligible(nodes[k], cfg)]
         ready = [k for k in ready if (k == only if only else (not repo or nodes[k].repo == repo))]
         pauses = budget.paused()
         ready, waiting = split_paused(ready, nodes, pauses)

@@ -28,6 +28,7 @@ from pathlib import Path
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 import budget
 import container
+import codex_worker
 import dispatch
 import ledger
 from lib import HOLD_FILE, OPS, REPOS, ROOT, STATE, STOP_FILE, analyze, config, load_nodes, sh
@@ -165,11 +166,11 @@ def tick(cfg):
     if STOP_FILE.exists() or HOLD_FILE.exists():
         return "on hold"
     for node in nodes.values():
-        if (not node.closed and node.agent in ("claude", "opencode") and any(node.has(s) for s in ACTIVE)
+        if (not node.closed and codex_worker.eligible(node, cfg) and any(node.has(s) for s in ACTIVE)
                 and not node.has("needs:human") and repo_free(node.repo)):
             recover(node, cfg)
     for node in nodes.values():
-        if (not node.closed and node.agent in ("claude", "opencode") and node.has("needs:human")
+        if (not node.closed and codex_worker.eligible(node, cfg) and node.has("needs:human")
                 and node.has(dispatch.RUN_LABEL)):
             rearm(node, cfg)
     held = run.queue_held(cfg)
@@ -181,7 +182,7 @@ def tick(cfg):
         if not repo_free(repo):
             continue
         ready = [k for k in graph["ready"] if nodes[k].repo == repo and nodes[k].has(dispatch.RUN_LABEL)
-                 and nodes[k].agent in ("claude", "opencode")]
+                 and codex_worker.eligible(nodes[k], cfg)]
         ready, _ = run.split_paused(ready, nodes, pauses)
         for key in ready:
             try:

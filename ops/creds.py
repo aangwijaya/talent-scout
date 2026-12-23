@@ -17,6 +17,7 @@ OPS = Path(__file__).resolve().parent
 SYSTEMD_CREDS = os.environ.get("OPS_SYSTEMD_CREDS", "systemd-creds")
 # Every secret the orchestrator reads, and where its plain file used to live.
 NAMES = {
+    "codex-chatgpt": OPS / "env" / "codex-worker" / "auth.json",
     "claude-oauth-token": OPS / "env" / "claude.oauth-token",
     "agent-gh-token": OPS / "env" / "agent.gh-token",
     "client-env-agent": OPS / "env" / "client.env.agent",
