@@ -225,8 +225,8 @@ def run_agent(agent, prompt, wt, cfg, read_only=False, verify=False):
                 home = codex_worker.login(stack, cfg)
             except creds.SecretMissing as error:
                 raise Stop(str(error)) from None
-            env["CODEX_HOME"] = "/tmp/codex-home"
-            mounts = [(str(HANDOFF_DIR), "rw"), (f"{home}:/tmp/codex-home:rw", None)]
+            env["CODEX_HOME"] = "/home/agent/.codex"
+            mounts = [(str(HANDOFF_DIR), "rw"), (f"{home}:/home/agent/.codex:rw", None)]
         else:
             home = stack.enter_context(container.agent_home())
             mounts = container.agent_mounts(work, read_only, HANDOFF_DIR, home)
