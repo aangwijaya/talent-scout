@@ -204,6 +204,26 @@ class RunCodex(unittest.TestCase):
                 patch.object(creds, "read", return_value=LOGIN):
             return self.run.run_agent("codex", "p", self.wt, cfg)
 
+    def test_claude_gets_no_opencode_login_or_config(self):
+        # Mounting it made podman create ~/.config as root, so wrangler could not write there and the
+        # verifier of client#167 could not run `pnpm test`.
+        for agent, expected in (("claude", False), ("opencode", True)):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "bin").mkdir()
+                fake = root / "bin" / agent
+                fake.write_text("#!/bin/sh\ncat > /dev/null\necho ok\n")
+                fake.chmod(0o755)
+                run = load_run()
+                run.STATE, run.HANDOFF_DIR = root, root / "handoff"
+                wt = fakes.git_worktree(root / "repos", "client-9")
+                cfg = {**lib.config(), "timeout_min": 1}
+                with patch.dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}"), \
+                        patch.object(run.container, "podman_argv", wraps=run.container.podman_argv) as argv:
+                    run.run_agent(agent, "p", wt, cfg, read_only=True)
+                mounts = " ".join(str(source) for call in argv.call_args_list for source, _ in call.kwargs.get("mounts", ()))
+                self.assertEqual("opencode" in mounts, expected, agent)
+
     def test_a_usage_limit_pauses_codex_and_costs_nothing(self):
         failed = [{"type": "error", "message": LIMIT}, {"type": "turn.failed", "error": {"message": LIMIT}}]
         with self.assertRaisesRegex(Exception, "hit your usage limit") as caught:
