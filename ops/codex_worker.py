@@ -12,8 +12,15 @@ def eligible(node, cfg):
 
 def roles(node, cfg):
     if node.agent == "codex":
-        return "claude", "opencode"
+        # Another vendor built it, so Claude may do both, in separate sessions. OpenCode's small model missed
+        # what a user sees: uneven buttons, a menu left open behind a dialog (client#165, client#166).
+        return "claude", "claude"
     return ("claude" if node.repo == "server" else "opencode"), cfg.get("verifier_agent", "claude")
+
+def verifier_cfg(node, cfg):
+    if node.agent != "codex":
+        return cfg
+    return {**cfg, "claude_model": cfg["codex_verifier_model"], "claude_effort": cfg["codex_verifier_effort"]}
 
 def visual_hold(node):
     return node.agent == "codex" or (node.block or {}).get("visual") == "required"
