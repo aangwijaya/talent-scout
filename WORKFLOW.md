@@ -63,7 +63,7 @@ Models are pinned in `ops/tiers.yaml`: `claude_model` and `claude_effort` for Cl
 
 `ops/budget.py` keeps unattended runs from spending more than agreed or fighting over a repo.
 
-**Daily budget.** The agents' reported cost of every run today, attempts and reviews, adds up from the audit ledger. It stays under `daily_budget_usd` ($20), and the day starts at 00:00 `budget_tz` (Asia/Jakarta).
+**Daily budget.** The agents' reported cost of every run today, attempts and reviews, adds up from the audit ledger. It stays under `daily_budget_usd` ($50), and the day starts at 00:00 `budget_tz` (Asia/Jakarta).
 - Each attempt and each review may spend only what is left of the day, and never more than `budget_usd` ($6). So the cap holds inside a run too.
 - When less than $1 is left, no node starts. A node that is between attempts goes back to `status:todo` with `STATUS: paused`, and is not counted as failed.
 - Claude now prints its result as JSON (`--output-format json`), so its cost is recorded like OpenCode's. A Claude run stopped before it finished (time, `ops/stop`) is counted at its whole allowance, the most it could have spent, and the record says `cost_estimated`.

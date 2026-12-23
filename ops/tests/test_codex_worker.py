@@ -1,19 +1,41 @@
 import contextlib
+import io
+import json
+import os
 from pathlib import Path
+import stat
+import subprocess
 import sys
+import tempfile
+import tomllib
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import codex_worker as worker
+import container
 import creds
+import fakes
+import lib
+from test_budget import load_run
+
+LIMIT = "You've hit your usage limit. Upgrade to Pro or try again later."
+LOGIN = '{"auth_mode":"chatgpt","tokens":{"access_token":"fake"}}'
+
+
+def setUpModule():
+    fakes.sandbox_for_tests(tempfile.mkdtemp(prefix="ops-sandbox-"))
+
+
+def message(text):
+    return {"type": "item.completed", "item": {"type": "agent_message", "text": text}}
 
 
 class CodexWorker(unittest.TestCase):
     def setUp(self):
         self.node = SimpleNamespace(agent="codex", repo="client", block={})
-        self.cfg = {"codex_enabled": "true"}
+        self.cfg = {"codex_enabled": "true", "codex_model": "gpt-6.3-astra", "codex_effort": "medium"}
 
     def test_only_explicit_client_opt_in(self):
         self.assertFalse(worker.eligible(self.node, {}))
@@ -38,6 +60,33 @@ class CodexWorker(unittest.TestCase):
         with self.assertRaises(ValueError):
             worker.command({}, "/tmp/handoff")
 
+    def test_model_and_effort_are_always_named(self):
+        command = worker.command(self.cfg, "/tmp/handoff")
+        self.assertEqual(command[command.index("--model") + 1], "gpt-6.3-astra")
+        self.assertEqual(command[command.index("--effort") + 1], "medium")
+        self.assertIn("--json", command)
+        self.assertIn("--strict-config", command)
+        # An account default can change under us; without a pinned model nothing starts.
+        with self.assertRaises(ValueError):
+            worker.command({"codex_enabled": "true"}, "/tmp/handoff")
+
+    def test_the_repo_config_pins_a_model_and_stays_disabled(self):
+        cfg = lib.config()
+        self.assertEqual((cfg["codex_model"], cfg["codex_effort"]), ("gpt-6.3-astra", "medium"))
+        self.assertEqual(cfg["codex_enabled"], "false")
+
+    def test_config_allows_local_servers_and_never_waits_for_an_approval(self):
+        with contextlib.ExitStack() as stack, patch.object(creds, "read", return_value=LOGIN):
+            config = tomllib.loads((worker.login(stack, self.cfg) / "config.toml").read_text())
+        self.assertTrue(config["sandbox_workspace_write"]["network_access"])
+        self.assertEqual(config["approval_policy"], "never")
+        # The worker must never reach the connectors of the human's ChatGPT account.
+        self.assertEqual((config["features"]["apps"], config["features"]["plugins"]), (False, False))
+        self.assertFalse(config["analytics"]["enabled"])
+        self.assertTrue(config["shell_environment_policy"]["set"]["XDG_CONFIG_HOME"].startswith("/tmp/"))
+        self.assertEqual(config["forced_login_method"], "chatgpt")
+        self.assertEqual(config["cli_auth_credentials_store"], "file")
+
     def test_temporary_login(self):
         with contextlib.ExitStack() as stack:
             with patch.object(creds, "read", return_value='{"auth_mode":"chatgpt","tokens":{"access_token":"fake"}}'):
@@ -50,3 +99,86 @@ class CodexWorker(unittest.TestCase):
             with contextlib.ExitStack() as stack, patch.object(creds, "read", return_value=data):
                 with self.assertRaises(creds.SecretMissing):
                     worker.login(stack, self.cfg)
+
+
+class Events(unittest.TestCase):
+    def read(self, *events):
+        seen, log = {"cost": 0.0, "text": []}, io.StringIO()
+        worker.read_events([e if isinstance(e, str) else json.dumps(e) for e in events], seen, log)
+        return seen, log.getvalue()
+
+    def test_reply_and_readable_log(self):
+        seen, log = self.read(
+            message("Looking"),
+            {"type": "item.completed", "item": {"type": "command_execution", "command": "pnpm test", "exit_code": 1}},
+            {"type": "item.completed", "item": {"type": "file_change", "changes": [{"path": "src/app.css"}]}},
+            message("Done"), {"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 2}})
+        self.assertEqual(seen["text"], ["Looking", "Done"])
+        self.assertIn("pnpm test [exit 1]", log)
+        self.assertIn("src/app.css", log)
+        self.assertIn("10 in, 2 out", log)
+        self.assertIsNone(worker.failure(seen, 0))
+
+    def test_a_failed_turn_keeps_its_message(self):
+        seen, _ = self.read({"type": "error", "message": "no such model"},
+                            {"type": "turn.failed", "error": {"message": "no such model"}})
+        self.assertEqual(worker.failure(seen, 1), "codex: no such model")
+
+    def test_an_error_it_recovered_from_and_a_warning_are_not_failures(self):
+        seen, _ = self.read({"type": "error", "message": "Reconnecting... 1/5"},
+                            {"type": "item.completed", "item": {"type": "error", "message": "fallback metadata"}},
+                            {"type": "turn.completed", "usage": {}})
+        self.assertIsNone(worker.failure(seen, 0))
+
+    def test_an_exit_without_a_message_still_fails(self):
+        seen, _ = self.read("not json", "[1]")
+        self.assertIn("exited 1", worker.failure(seen, 1))
+
+
+class RunCodex(unittest.TestCase):
+    """ops/run with a fake codex in the fake sandbox."""
+
+    def run_codex(self, events, code=0, script=""):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / "bin").mkdir()
+        fake = root / "bin" / "codex"
+        lines = "\n".join(json.dumps(e) for e in events)
+        fake.write_text(f"#!/bin/sh\ncat > /dev/null\n{script}\ncat <<'EOF'\n{lines}\nEOF\nexit {code}\n")
+        fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+        self.run = load_run()
+        self.run.STATE, self.run.HANDOFF_DIR = root, root / "handoff"
+        self.wt = fakes.git_worktree(root / "repos", "client-9")
+        cfg = {"timeout_min": 1, "budget_usd": 6, "codex_enabled": "true", "codex_model": "m", "codex_effort": "medium"}
+        with patch.dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}"), \
+                patch.object(creds, "read", return_value=LOGIN):
+            return self.run.run_agent("codex", "p", self.wt, cfg)
+
+    def test_a_usage_limit_pauses_codex_and_costs_nothing(self):
+        failed = [{"type": "error", "message": LIMIT}, {"type": "turn.failed", "error": {"message": LIMIT}}]
+        with self.assertRaisesRegex(Exception, "hit your usage limit") as caught:
+            self.run_codex(failed, code=1)
+        self.assertEqual(type(caught.exception).__name__, "QuotaHit")
+        # An hourly retry against a spent plan must not use up the day's budget for the other agents.
+        self.assertEqual(self.run.LAST_COST, 0.0)
+
+    def test_another_failure_stops_the_node_with_its_message(self):
+        with self.assertRaisesRegex(Exception, "no such model") as caught:
+            self.run_codex([{"type": "turn.failed", "error": {"message": "no such model"}}], code=1)
+        self.assertEqual(type(caught.exception).__name__, "Stop")
+        self.assertEqual(self.run.LAST_COST, 6.0)
+
+    def test_talk_about_rate_limits_is_not_a_quota(self):
+        code, text = self.run_codex([message("I handled the 429 rate limit state"), {"type": "turn.completed", "usage": {}}])
+        self.assertEqual((code, text), (0, "I handled the 429 rate limit state"))
+
+    def test_changes_come_back_as_a_commit(self):
+        self.run_codex([message("done"), {"type": "turn.completed", "usage": {}}], script="echo new > new.txt")
+        self.assertEqual((self.wt / "new.txt").read_text(), "new\n")
+        author = subprocess.run(["git", "log", "-1", "--format=%an"], cwd=self.wt, capture_output=True, text=True).stdout
+        self.assertEqual(author.strip(), "Codex")
+
+
+if __name__ == "__main__":
+    unittest.main()

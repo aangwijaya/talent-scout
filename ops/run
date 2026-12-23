@@ -190,8 +190,11 @@ def run_agent(agent, prompt, wt, cfg, read_only=False, verify=False):
         if repo != "client" or verify or read_only or cfg.get("codex_enabled") != "true":
             raise Stop("Codex is opt-in for client implementation only")
         container.require_image("codex")
-        cmd = codex_worker.command(cfg, HANDOFF_DIR)
-        prompt += "\nLeave changes in the workspace. The sandbox will commit after a successful handoff."
+        try:
+            cmd = codex_worker.command(cfg, HANDOFF_DIR)
+        except ValueError as error:
+            raise Stop(str(error)) from None
+        prompt += "\nYour .git is read-only: leave changes in the workspace, and the runner commits them after a successful handoff."
     elif agent == "claude":
         tools = ["Read", "Glob", "Grep"] if read_only else VERIFIER_TOOLS if verify else CLAUDE_TOOLS
         dirs = [str(HANDOFF_DIR)] + ([go_mod_cache()] if repo == "server" else [])
@@ -261,7 +264,10 @@ def run_agent(agent, prompt, wt, cfg, read_only=False, verify=False):
                 partial = "" if done else lines.pop()
                 if done and lines and not lines[-1]:
                     lines.pop()
-                read_events(lines, seen, log, events=agent == "opencode")
+                if agent == "codex":
+                    codex_worker.read_events(lines, seen, log)
+                else:
+                    read_events(lines, seen, log, events=agent == "opencode")
                 if done:
                     break
                 over_budget = agent == "opencode" and seen["cost"] > cfg["budget_usd"]
@@ -287,9 +293,11 @@ def run_agent(agent, prompt, wt, cfg, read_only=False, verify=False):
     if agent == "claude":
         reply, LAST_COST, LAST_AGENT_ERROR = claude_result(reply, child.returncode)
     elif agent == "codex":
-        LAST_COST_ESTIMATED, LAST_COST = True, float(cfg["budget_usd"])
-        if child.returncode:
-            LAST_AGENT_ERROR = "Codex failed. Check dedicated login, egress and sandbox log."
+        LAST_AGENT_ERROR = codex_worker.failure(seen, child.returncode)
+        # The plan reports no dollars, so a run counts at its whole allowance. One the plan refused counts
+        # as nothing: retries after the pause must not use up the day for the other agents.
+        LAST_COST_ESTIMATED = True
+        LAST_COST = 0.0 if budget.quota_hit(LAST_AGENT_ERROR) else float(cfg["budget_usd"])
     else:
         LAST_AGENT_ERROR, LAST_COST = seen.get("error"), round(seen["cost"], 4)
     refused = LAST_EGRESS_REFUSED = container.save_egress_log(Path(wt).name, started)
@@ -300,11 +308,11 @@ def run_agent(agent, prompt, wt, cfg, read_only=False, verify=False):
         # back as a bundle with hooks off. Uncommitted changes in the clone stay there.
         if agent == "codex":
             if LAST_AGENT_ERROR:
-                raise Stop(LAST_AGENT_ERROR)
+                raise (QuotaHit if budget.quota_hit(LAST_AGENT_ERROR) else Stop)(LAST_AGENT_ERROR)
             # Workspace-write protects .git. Commit inside a fresh credentials-free container.
             saved = container.run_code(
                 "git add -A && (git diff --cached --quiet || git -c core.hooksPath=/dev/null "
-                "-c user.name=Codex -c user.email=codex@localhost commit -m 'Implement client node')",
+                "commit --author='Codex <codex@localhost>' -m 'Implement client node')",
                 str(work), repo, cfg, timeout=90)
             if saved.returncode:
                 raise Stop("Could not record Codex changes in sandbox")
