@@ -532,11 +532,14 @@ def verify(node, wt, cfg, findings):
         listed = "(no independent review for tier 1)"
     else:
         listed = "\n".join(f"- {f.get('severity')} {f.get('file')}: {f.get('summary')}" for f in findings) or "(none)"
-    prompt = (f"{(OPS / 'prompts/verify.md').read_text()}\n\n## Issue\n{node.body}\n\n## Review findings\n{listed}"
+    steps = (OPS / "prompts/verify.md").read_text()
+    if codex_worker.visual_hold(node):
+        steps += "\n\n" + (OPS / "prompts/verify-ui.md").read_text()
+    prompt = (f"{steps}\n\n## Issue\n{node.body}\n\n## Review findings\n{listed}"
               f"\n\n## Diff\n{diff}")
     _, agent = codex_worker.roles(node, cfg)
     branch = sh(["git", "branch", "--show-current"], cwd=wt).stdout.strip()
-    verify_cfg = {**cfg, "timeout_min": cfg.get("verify_timeout_min", cfg["timeout_min"])}
+    verify_cfg = {**codex_worker.verifier_cfg(node, cfg), "timeout_min": cfg.get("verify_timeout_min", cfg["timeout_min"])}
     text = ""
     try:
         verify_cfg["budget_usd"] = budget.allowance(cfg)
@@ -562,7 +565,7 @@ def verify(node, wt, cfg, findings):
         return None
     highs = "\n".join(f"- **High** `{h.get('file')}`: {h.get('summary')}"
                        f"{'' if h.get('review_had_it') else ' (the review missed it)'}" for h in report.get("high") or [])
-    gaps = "\n".join(f"- test gap: {g}" for g in report.get("gaps") or [])
+    gaps = "\n".join(f"- {g}" if str(g).startswith("UI:") else f"- test gap: {g}" for g in report.get("gaps") or [])
     gh("pr", "comment", branch, "-R", REPOS[node.repo],
        "--body", f"Verifier ({agent}): **{report['verdict']}**\n\n{report.get('summary', '')}\n\n"
                  f"Criteria: {report.get('criteria', '?')}\n{highs}\n{gaps}".strip())

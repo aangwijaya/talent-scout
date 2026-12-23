@@ -58,3 +58,6 @@ codex_enabled: true
 # Pinned, so a change of the ChatGPT account default never changes the worker.
 codex_model: gpt-6.3-astra
 codex_effort: medium
+# Claude verifies Codex nodes with this model; the review stays on claude_model.
+codex_verifier_model: claude-opus-5-6
+codex_verifier_effort: medium

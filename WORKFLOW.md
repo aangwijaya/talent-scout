@@ -347,4 +347,4 @@ Agents never use your `gh` login. `ops/run` gives them their own token and an al
 
 ## Swiss Paper client pilot
 
-See [the pilot runbook](docs/swiss-paper/README.md). The agent:codex label is opt-in and client-only. Its reviewer is Claude and its verifier is OpenCode in a new verification clone. All Codex PRs and any node with `visual: required` wait for a human visual decision. Existing Claude and OpenCode worker assignments keep their review policy.
+See [the pilot runbook](docs/swiss-paper/README.md). The agent:codex label is opt-in and client-only. Claude reviews it and, in a separate session on `codex_verifier_model`, verifies it in a new verification clone. The verifier of a node that waits for a visual decision also runs the app, compares screenshots with the approved prototypes and tries it with the keyboard (`ops/prompts/verify-ui.md`). All Codex PRs and any node with `visual: required` wait for a human visual decision. Existing Claude and OpenCode worker assignments keep their review policy.

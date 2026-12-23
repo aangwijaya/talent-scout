@@ -44,7 +44,7 @@ class CodexWorker(unittest.TestCase):
         self.assertFalse(worker.eligible(self.node, self.cfg))
 
     def test_roles_and_visual_hold(self):
-        self.assertEqual(worker.roles(self.node, self.cfg), ("claude", "opencode"))
+        self.assertEqual(worker.roles(self.node, self.cfg), ("claude", "claude"))
         self.assertTrue(worker.visual_hold(self.node))
         self.node.agent = "claude"
         self.assertEqual(worker.roles(self.node, self.cfg), ("opencode", "claude"))
@@ -106,6 +106,48 @@ class CodexWorker(unittest.TestCase):
             with contextlib.ExitStack() as stack, patch.object(creds, "read", return_value=data):
                 with self.assertRaises(creds.SecretMissing):
                     worker.login(stack, self.cfg)
+
+
+class Verifier(unittest.TestCase):
+    """ops/run verifies a Codex node with the pinned Claude model, and looks at the pages of a UI node."""
+
+    def verify(self, agent, visual=None, reply=None):
+        run = load_run()
+        calls, comments = [], []
+        report = {"verdict": "merge", "criteria": "1/1 met", "high": [], "gaps": ["UI: Reject is 40px, Shortlist 44px", "guard"],
+                  "summary": "ok", **(reply or {})}
+        def fake_agent(who, prompt, wt, cfg, read_only=False, verify=False):
+            calls.append((who, prompt, cfg, verify))
+            return 0, "```json\n" + json.dumps(report) + "\n```"
+        run.run_agent = fake_agent
+        run.audit = lambda *a, **k: None
+        run.gh = lambda *a: comments.append(a[-1]) or ""
+        with tempfile.TemporaryDirectory() as tmp:
+            wt = fakes.git_worktree(tmp, "client-9")
+            block = {"visual": visual} if visual else {}
+            node = SimpleNamespace(agent=agent, repo="client", number=9, id="client#9", body="b", block=block)
+            with patch.object(run, "base_ref", return_value="origin/main"), \
+                    patch.object(run.budget, "allowance", return_value=6):
+                run.verify(node, wt, lib.config(), [])
+        return calls[0], comments[0]
+
+    def test_a_codex_node_is_verified_by_the_pinned_claude_model(self):
+        (who, prompt, cfg, verify), _ = self.verify("codex")
+        self.assertEqual((who, verify), ("claude", True))
+        self.assertEqual((cfg["claude_model"], cfg["claude_effort"]), ("claude-opus-5-6", "medium"))
+        self.assertIn("## UI node", prompt)
+
+    def test_other_nodes_keep_their_verifier_and_model(self):
+        (who, prompt, cfg, _), _ = self.verify("claude")
+        self.assertEqual((who, cfg["claude_model"]), (lib.config()["verifier_agent"], lib.config()["claude_model"]))
+        self.assertNotIn("## UI node", prompt)
+        (_, prompt, _, _), _ = self.verify("claude", visual="required")
+        self.assertIn("## UI node", prompt)
+
+    def test_ui_findings_are_not_called_test_gaps(self):
+        _, comment = self.verify("codex")
+        self.assertIn("- UI: Reject is 40px", comment)
+        self.assertIn("- test gap: guard", comment)
 
 
 class Events(unittest.TestCase):
