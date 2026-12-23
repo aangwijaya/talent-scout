@@ -53,8 +53,8 @@ secret_store: files
 human_login: aangwijaya
 poll_sec: 90
 
-# Client-only ChatGPT pilot. Leave disabled until the dedicated login passes smoke testing.
-codex_enabled: false
+# Client-only ChatGPT pilot, for nodes labeled agent:codex. Set to false to stop new Codex runs.
+codex_enabled: true
 # Pinned, so a change of the ChatGPT account default never changes the worker.
 codex_model: gpt-6.3-astra
 codex_effort: medium
