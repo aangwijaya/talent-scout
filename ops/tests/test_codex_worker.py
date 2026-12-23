@@ -70,10 +70,12 @@ class CodexWorker(unittest.TestCase):
         with self.assertRaises(ValueError):
             worker.command({"codex_enabled": "true"}, "/tmp/handoff")
 
-    def test_the_repo_config_pins_a_model_and_stays_disabled(self):
+    def test_the_repo_config_pins_a_model_for_client_nodes_only(self):
         cfg = lib.config()
         self.assertEqual((cfg["codex_model"], cfg["codex_effort"]), ("gpt-6.3-astra", "medium"))
-        self.assertEqual(cfg["codex_enabled"], "false")
+        self.assertTrue(worker.eligible(self.node, cfg))
+        self.node.repo = "server"
+        self.assertFalse(worker.eligible(self.node, cfg))
 
     def test_config_allows_local_servers_and_never_waits_for_an_approval(self):
         with contextlib.ExitStack() as stack, patch.object(creds, "read", return_value=LOGIN):
