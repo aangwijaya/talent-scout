@@ -52,6 +52,11 @@ class CodexWorker(unittest.TestCase):
         self.node.block["visual"] = "required"
         self.assertTrue(worker.visual_hold(self.node))
 
+    def test_the_brief_says_visual_approval_is_not_needs_human(self):
+        # client#165: Codex stopped with needs_human for the approval, so its rework was never pushed.
+        prompt = (lib.OPS / "prompts" / "worker.md").read_text()
+        self.assertRegex(prompt, r"visual approval[^\n]+never a reason for `needs_human`[^\n]+STATUS: done")
+
     def test_prompt_on_stdin(self):
         command = worker.command(self.cfg, "/tmp/handoff")
         self.assertEqual(command[-1], "-")

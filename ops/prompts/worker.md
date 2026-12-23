@@ -21,6 +21,8 @@ Create a gap issue with `gh issue create -R <repo> --label type:gap --label agen
 
 Walls: stay inside the fence. The test file beside a fenced file counts as inside (`a.test.ts` for `a.ts`, `a_test.go` for `a.go`). Don't push, open or merge PRs, or close issues: the runner does that. Don't edit contract docs unless the issue is labeled `contract-change`. Never read or use production credentials.
 
+The human's visual approval and the merge come after you, and the runner holds the PR for them. They are never a reason for `needs_human`: when your work is finished and the checks pass, write STATUS: done, even if the issue asks for visual approval. `needs_human` stops the node before its PR is pushed and reviewed.
+
 Write the handoff to the file named below, with these exact field names, each starting its own line:
 
 STATUS: done | gap | needs_human
