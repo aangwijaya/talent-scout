@@ -204,7 +204,7 @@ class RunCodex(unittest.TestCase):
                 patch.object(creds, "read", return_value=LOGIN):
             return self.run.run_agent("codex", "p", self.wt, cfg)
 
-    def test_claude_gets_no_opencode_login_or_config(self):
+    def test_claude_gets_no_opencode_login_and_no_background_tasks(self):
         # Mounting it made podman create ~/.config as root, so wrangler could not write there and the
         # verifier of client#167 could not run `pnpm test`.
         for agent, expected in (("claude", False), ("opencode", True)):
@@ -219,8 +219,12 @@ class RunCodex(unittest.TestCase):
                 wt = fakes.git_worktree(root / "repos", "client-9")
                 cfg = {**lib.config(), "timeout_min": 1}
                 with patch.dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}"), \
+                        patch.object(run.container, "env_file", wraps=run.container.env_file) as env, \
                         patch.object(run.container, "podman_argv", wraps=run.container.podman_argv) as argv:
                     run.run_agent(agent, "p", wt, cfg, read_only=True)
+                # A background server keeps `claude -p` open until the time runs out (client#170).
+                no_background = env.call_args.args[0].get("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS")
+                self.assertEqual(no_background, "1" if agent == "claude" else None, agent)
                 mounts = " ".join(str(source) for call in argv.call_args_list for source, _ in call.kwargs.get("mounts", ()))
                 self.assertEqual("opencode" in mounts, expected, agent)
 
