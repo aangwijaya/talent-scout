@@ -35,7 +35,7 @@ HOST = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2
 # Safe ranges for the sandbox and run limits.
 LIMITS = {"sandbox_cpus": (1, 8), "sandbox_pids": (64, 4096), "budget_usd": (1, 10),
           "timeout_min": (10, 120), "review_timeout_min": (5, 60), "verify_timeout_min": (10, 60), "idle_min": (2, 30),
-          "max_attempts": (1, 5), "ci_wait_min": (5, 60), "daily_budget_usd": (1, 50),
+          "max_attempts": (1, 5), "ci_wait_min": (5, 60), "daily_budget_usd": (1, 75),
           "quota_pause_min": (15, 24 * 60), "poll_sec": (30, 600)}
 MAX_MEMORY = 8 * 1024 ** 3
 

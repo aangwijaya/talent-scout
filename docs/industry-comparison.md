@@ -72,7 +72,7 @@ Sebagian besar komponen workflow ini sudah lazim di industri, tapi cara kita mer
 | 4 | Broker secret | **Dikerjakan sebagian.** GitHub App dengan token per run dan `systemd-creds` (ADR 0006). Vault dilewati karena mesinnya hanya satu. |
 | 5 | Auto-merge tier 1 | **Dikerjakan dalam bentuk lain:** tier 1–2 auto-merge ke branch integrasi `dev` setelah CI, review dan verifier otomatis. Rilis ke `main` tetap oleh saya (ADR 0008). Staging dilewati karena butuh service kedua. |
 | 6 | CODEOWNERS dan review bertingkat | **Dilewati.** Manusianya hanya satu, jadi ruleset dengan approval wajib sudah cukup. |
-| 7 | Paralelisme dan kuota | **Dikerjakan.** Satu node per repo, budget harian $50, dan jeda saat kuota habis. Akun Claude kedua dilewati. |
+| 7 | Paralelisme dan kuota | **Dikerjakan.** Satu node per repo, budget harian $75, dan jeda saat kuota habis. Akun Claude kedua dilewati. |
 | 8 | Policy-as-code | **Dikerjakan tanpa OPA**, sebagai policy test di CI yang membaca file aturan aslinya. |
 | 9 | Eval berkelanjutan | **Dikerjakan** lewat `ops/report` dari ledger: lolos gate di percobaan pertama, High yang lolos, intervensi, dan biaya per node. |
 
