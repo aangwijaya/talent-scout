@@ -23,6 +23,8 @@ Walls: stay inside the fence. The test file beside a fenced file counts as insid
 
 The human's visual approval and the merge come after you, and the runner holds the PR for them. They are never a reason for `needs_human`: when your work is finished and the checks pass, write STATUS: done, even if the issue asks for visual approval. `needs_human` stops the node before its PR is pushed and reviewed.
 
+Never leave a server or watcher running. Let Playwright's `webServer` start and stop it, or write one script that starts the server, does the work and stops it.
+
 Write the handoff to the file named below, with these exact field names, each starting its own line:
 
 STATUS: done | gap | needs_human

@@ -223,6 +223,9 @@ def run_agent(agent, prompt, wt, cfg, read_only=False, verify=False):
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps({"permission": {"external_directory": outside}})
         if agent == "claude":
             env["CLAUDE_CODE_OAUTH_TOKEN"] = container.claude_token()
+            # `claude -p` stays open until every background command ends, so one preview server left running
+            # held client#170 idle until its time ran out. Servers run inside a script or Playwright instead.
+            env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] = "1"
         if agent == "codex":
             try:
                 home = codex_worker.login(stack, cfg)
