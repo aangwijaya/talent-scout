@@ -230,6 +230,10 @@ def run_agent(agent, prompt, wt, cfg, read_only=False, verify=False):
                 raise Stop(str(error)) from None
             env["CODEX_HOME"] = "/home/agent/.codex"
             mounts = [(str(HANDOFF_DIR), "rw"), (f"{home}:/home/agent/.codex:rw", None)]
+        elif agent == "claude":
+            # Claude's login is in the env file. OpenCode's stays out of its sandbox, and without those mounts
+            # ~/.config belongs to the agent, so wrangler can write there when the client's tests start.
+            mounts = [(str(HANDOFF_DIR), "rw")]
         else:
             home = stack.enter_context(container.agent_home())
             mounts = container.agent_mounts(work, read_only, HANDOFF_DIR, home)
