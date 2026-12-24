@@ -24,7 +24,7 @@ MIN_ATTEMPT_USD = 1  # below this an attempt can't do useful work; wait for tomo
 SLACK = timedelta(minutes=2)  # resume a little after the reset the provider names, not on the second
 LONGEST_PAUSE = timedelta(days=8)  # a weekly limit is the longest one plans have
 # How plans and APIs say the quota is gone. A balance that ran out (402) is not here: it needs the human.
-QUOTA = re.compile(r"hit your (?:usage |weekly |session )?limit|usage limit (?:reached|exceeded)|"
+QUOTA = re.compile(r"hit your (?:usage |weekly |session |\d+-hour )?limit|usage limit (?:reached|exceeded)|"
                    r"rate[ _-]?limit|quota (?:exceeded|exhausted)|too many requests|\b429\b", re.I)
 
 

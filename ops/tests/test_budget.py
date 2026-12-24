@@ -100,7 +100,9 @@ class DailyBudget(BudgetCase):
 class Quota(BudgetCase):
     def test_limit_messages_are_recognized_and_a_balance_is_not(self):
         for text in (LIMIT, "Claude AI usage limit reached|1764061200", "opencode APIError 429: Too Many Requests",
-                     "rate_limit_error", "quota exceeded for this plan"):
+                     "rate_limit_error", "quota exceeded for this plan",
+                     # client#171: this one was missed, so the node went to the human instead of waiting
+                     "claude success: You've hit your 5-hour limit · resets 7pm (UTC)"):
             self.assertTrue(budget.quota_hit(text), text)
         for text in (None, "", "opencode APIError 402: Insufficient Balance", "claude error_max_budget_usd: "):
             self.assertFalse(budget.quota_hit(text), text)
@@ -110,6 +112,8 @@ class Quota(BudgetCase):
         self.assertEqual(budget.quota_reset(LIMIT, CFG, now), at("2026-11-25T08:00:00"))
         self.assertEqual(budget.quota_reset("resets 9am (Asia/Jakarta)", CFG, now), at("2026-11-26T02:00:00"))
         self.assertEqual(budget.quota_reset("resets 5:30pm", CFG, now), at("2026-11-25T10:30:00"))
+        self.assertEqual(budget.quota_reset("hit your 5-hour limit · resets 7pm (UTC)", CFG, now),
+                         at("2026-11-25T19:00:00"))
         self.assertEqual(budget.quota_reset("usage limit reached|1764061200", CFG, now),
                          datetime.fromtimestamp(1764061200, UTC))
         self.assertEqual(budget.quota_reset("429: try again in 20 minutes", CFG, now), now + timedelta(minutes=20))
