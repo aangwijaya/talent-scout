@@ -9,6 +9,7 @@ Without --auto every outward step asks first. Run one process per repo for paral
 """
 import contextlib
 import json
+import multiprocessing
 import os
 import re
 import shutil
@@ -46,6 +47,7 @@ LAST_AGENT_ERROR = None  # the API error that ended the last agent run, if any
 LAST_EGRESS_REFUSED = []  # hosts the sandbox's proxy refused during the last agent run
 REVIEW_UNAVAILABLE = None  # why the last independent review returned no findings
 VERIFY_UNAVAILABLE = None  # why the last verification returned no verdict
+CANCEL = None  # set only in the process that reviews ahead: an event that stops its agent
 LAST_COST = None  # what the last agent run spent, in USD, as the agent reported it
 LAST_COST_ESTIMATED = False  # True when a stopped Claude run is counted at its whole allowance (it reports only at the end)
 CLAUDE_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep", "Bash(pnpm:*)", "Bash(go:*)", "Bash(gofmt:*)",
@@ -279,7 +281,7 @@ def run_agent(agent, prompt, wt, cfg, read_only=False, verify=False):
                     break
                 over_budget = agent == "opencode" and seen["cost"] > cfg["budget_usd"]
                 idle = idle_s is not None and time.time() - last_output > idle_s
-                if STOP_FILE.exists() or time.time() > deadline or over_budget or idle:
+                if STOP_FILE.exists() or cancelled() or time.time() > deadline or over_budget or idle:
                     # What the stopped run spent still counts toward today's budget. Claude reports only
                     # at the end, so it is counted at its whole allowance, the most it could have spent.
                     LAST_COST = round(seen["cost"], 4) if agent == "opencode" else float(cfg["budget_usd"])
@@ -289,6 +291,7 @@ def run_agent(agent, prompt, wt, cfg, read_only=False, verify=False):
                     if box_name:
                         subprocess.run([container.PODMAN, "rm", "-f", "--ignore", box_name], capture_output=True)
                     raise Stop("stop requested" if STOP_FILE.exists() else
+                               "cancelled" if cancelled() else
                                f"cost budget spent (${seen['cost']:.2f})" if over_budget else
                                f"no output for {cfg.get('idle_min', 10):g} min" if idle else "time budget spent")
                 time.sleep(3)
@@ -426,6 +429,36 @@ def add_gaps(node, gaps):
     return ids
 
 
+CI_LINE = re.compile(r"##\[error\]|✘|\bError\b|\bFAIL|--- FAIL|\b(?:failed|flaky)\b|Locator:|Expected|Received|"
+                     r"\.(?:ts|svelte|go|mjs):\d+", re.I)
+
+
+def run_id(link):
+    found = re.search(r"/actions/runs/(\d+)", link or "")
+    return found.group(1) if found else None
+
+
+def ci_log(node, links):
+    """The lines of the failed jobs' logs that say what broke. The worker cannot read CI itself: with only
+    "failed: ['checks']" it changed nothing three times in a row (client#171)."""
+    kept = []
+    for run in dict.fromkeys(filter(None, map(run_id, links))):
+        out = sh(["gh", "run", "view", run, "-R", REPOS[node.repo], "--log-failed"], check=False, env=gh_env()).stdout
+        for line in (out or "").splitlines():
+            text = re.sub(r"\x1b\[[0-9;]*m", "", line.split("\t", 2)[-1])
+            text = re.sub(r"^\S*\d{4}-\d\d-\d\dT[\d:.]+Z ?", "", text).rstrip()
+            if CI_LINE.search(text) and text not in kept:
+                kept.append(text[:240])
+    return "\n".join(kept[:40])[:4000]
+
+
+def rerun_ci(node, links):
+    """Run the failed jobs again. Used when the worker pushed nothing new, so GitHub would only show the old red
+    result. It finds a flaky test; a real failure stays red."""
+    for run in dict.fromkeys(filter(None, map(run_id, links))):
+        sh(["gh", "run", "rerun", run, "-R", REPOS[node.repo], "--failed"], check=False, env=gh_env())
+
+
 def wait_ci(node, branch, cfg):
     full = REPOS[node.repo]
     deadline = time.time() + cfg["ci_wait_min"] * 60
@@ -433,11 +466,15 @@ def wait_ci(node, branch, cfg):
     while time.time() < deadline:
         if STOP_FILE.exists():
             raise Stop("stop requested")
-        raw = sh(["gh", "pr", "checks", branch, "-R", full, "--json", "name,bucket"], check=False, env=gh_env()).stdout
+        raw = sh(["gh", "pr", "checks", branch, "-R", full, "--json", "name,bucket,link"], check=False, env=gh_env()).stdout
         checks = json.loads(raw or "[]")
         if checks and all(c["bucket"] != "pending" for c in checks):
-            bad = [c["name"] for c in checks if c["bucket"] == "fail"]
-            return [{"check": "ci", "expected": "all PR checks pass", "saw": f"failed: {bad}"}] if bad else []
+            bad = [c for c in checks if c["bucket"] == "fail"]
+            if not bad:
+                return []
+            links = [c.get("link") for c in bad]
+            return [{"check": "ci", "expected": "all PR checks pass", "saw": f"failed: {[c['name'] for c in bad]}",
+                     "links": links, "detail": ci_log(node, links)}]
         time.sleep(60)
     return [{"check": "ci", "expected": "CI finishes", "saw": "timed out"}]
 
@@ -481,7 +518,7 @@ def independent_review(node, wt, cfg):
         until = budget.pause_for_quota(reviewer, str(hit), cfg)
         code, text, REVIEW_UNAVAILABLE = 1, "", f"{hit}; {reviewer} is paused until {until:%Y-%m-%d %H:%M %Z}"
     except Stop as stop:
-        if STOP_FILE.exists():
+        if STOP_FILE.exists() or cancelled():
             raise
         code, text, REVIEW_UNAVAILABLE = 1, "", str(stop)
     findings = None if code else parse_findings(text)
@@ -494,6 +531,58 @@ def independent_review(node, wt, cfg):
     gh("pr", "comment", branch, "-R", REPOS[node.repo],
        "--body", f"Independent review ({reviewer})\n\n" + ("\n".join(lines) or "No findings."))
     return findings
+
+
+def cancelled():
+    return CANCEL is not None and CANCEL.is_set()
+
+
+def _review_process(conn, cancel, node, wt, cfg):
+    global CANCEL
+    CANCEL = cancel
+    try:
+        findings = independent_review(node, wt, cfg)
+        conn.send((findings, REVIEW_UNAVAILABLE))
+    except Exception as error:  # the parent decides; a reviewer that breaks must not break the node
+        conn.send((None, f"the review stopped: {error}"[:300]))
+
+
+class ReviewAhead:
+    """The independent review in its own process, from the push on, beside CI and the verifier. The agent run keeps
+    its results in module globals, so a process keeps the two apart where a thread would mix them."""
+
+    def __init__(self, node, wt, cfg):
+        sys.stdout.flush()
+        context = multiprocessing.get_context("fork")
+        self.conn, child = context.Pipe(duplex=False)
+        self.cancel_event = context.Event()
+        self.process = context.Process(target=_review_process, args=(child, self.cancel_event, node, wt, cfg), daemon=True)
+        self.process.start()
+        child.close()
+
+    def result(self):
+        """The findings, or None with REVIEW_UNAVAILABLE set, like `independent_review`."""
+        global REVIEW_UNAVAILABLE
+        try:
+            findings, REVIEW_UNAVAILABLE = self.conn.recv()
+        except EOFError:
+            findings, REVIEW_UNAVAILABLE = None, "the review process ended without a result"
+        self.process.join()
+        if STOP_FILE.exists():
+            raise Stop("stop requested")
+        return findings
+
+    def cancel(self):
+        """Stop a review nobody needs: CI is red, or the runner is on its way out."""
+        self.cancel_event.set()
+        self.process.join(60)
+
+
+def review_ahead(node, cfg):
+    """Only for a PR the human merges anyway: there the verifier need not weigh the review's findings first. Both
+    must also fit in what is left of the day."""
+    left = cfg["daily_budget_usd"] - budget.spent_today(cfg)
+    return codex_worker.visual_hold(node) and left >= 2 * cfg["budget_usd"]
 
 
 def weigh_verdict(node, report, findings, tier):
@@ -528,14 +617,17 @@ def parse_verdict(text):
     return found
 
 
-def verify(node, wt, cfg, findings):
+def verify(node, wt, cfg, findings, ahead=False):
     """The verifier as an orchestrator step (ADR 0008): a fresh session in the sandbox checks the PR against the
     issue, weighs the review's findings and sabotages the tests. Returns its report, or None (VERIFY_UNAVAILABLE
     says why). Its verdict goes on the PR as a comment."""
     global VERIFY_UNAVAILABLE
     VERIFY_UNAVAILABLE = None
     diff = sh(["git", "diff", f"{base_ref(cfg)}...HEAD"], cwd=wt).stdout
-    if findings is None:
+    if ahead:
+        listed = ("(The review runs at the same time and goes to the human separately, so there is nothing to confirm "
+                  "here. Look for these problems yourself, and set review_had_it to false.)")
+    elif findings is None:
         listed = "(no independent review for tier 1)"
     else:
         listed = "\n".join(f"- {f.get('severity')} {f.get('file')}: {f.get('summary')}" for f in findings) or "(none)"
@@ -571,7 +663,7 @@ def verify(node, wt, cfg, findings):
            "--body", f"Verifier unavailable ({agent}): {VERIFY_UNAVAILABLE}. The human verifies this PR.")
         return None
     highs = "\n".join(f"- **High** `{h.get('file')}`: {h.get('summary')}"
-                       f"{'' if h.get('review_had_it') else ' (the review missed it)'}" for h in report.get("high") or [])
+                       f"{'' if ahead or h.get('review_had_it') else ' (the review missed it)'}" for h in report.get("high") or [])
     gaps = "\n".join(f"- {g}" if str(g).startswith("UI:") else f"- test gap: {g}" for g in report.get("gaps") or [])
     gh("pr", "comment", branch, "-R", REPOS[node.repo],
        "--body", f"Verifier ({agent}): **{report['verdict']}**\n\n{report.get('summary', '')}\n\n"
@@ -640,7 +732,7 @@ def process(node, cfg):
         failures = result["failures"]
         audit("gate", node, attempt=state["attempts"], tier=result["tier"], passed=not failures,
               failed=sorted({f["check"] for f in failures}) or None)
-        review_note, findings = "", None
+        review_note, findings, ahead, report = "", None, None, None
         if not failures:
             confirm(f"{node.id}: gate passed (tier {result['tier']}). Push and open a PR")
             branch = sh(["git", "branch", "--show-current"], cwd=wt).stdout.strip()
@@ -653,10 +745,27 @@ def process(node, cfg):
                 gh("pr", "create", "-R", REPOS[node.repo], "--base", integration(cfg), "--head", branch, "--title", node.title,
                    "--body", f"Closes #{node.number}\n\nTier {result['tier']}.\n\n{text}{credit}\n\n{ledger.anchor()}")
             set_status(node, "status:review")
-            failures = wait_ci(node, branch, cfg)
-            audit("ci", node, passed=not failures, failed=[f["saw"] for f in failures] or None)
+            head = sh(["git", "rev-parse", "HEAD"], cwd=wt).stdout.strip()
+            red = state.get("ci_red") or {}
+            if red.get("head") == head:
+                rerun_ci(node, red.get("links") or [])
+                audit("ci.rerun", node, head=head[:9])
+            ahead = ReviewAhead(node, wt, cfg) if review_ahead(node, cfg) else None
+            try:
+                failures = wait_ci(node, branch, cfg)
+                audit("ci", node, passed=not failures, failed=[f["saw"] for f in failures] or None)
+                state["ci_red"] = {"head": head, "links": failures[0].get("links") or []} if failures else None
+                save_state(node.id, state)
+                if ahead and not failures:
+                    report = verify(node, wt, cfg, None, ahead=True)
+            except BaseException:
+                if ahead:
+                    ahead.cancel()
+                raise
+            if ahead and failures:
+                ahead.cancel()
         if not failures and (result["tier"] >= 2 or codex_worker.visual_hold(node)):
-            findings = independent_review(node, wt, cfg)
+            findings = ahead.result() if ahead else independent_review(node, wt, cfg)
             if findings is None:
                 # The PR is built, pushed and green; a stalled reviewer must not hold it back.
                 findings = []
@@ -664,8 +773,16 @@ def process(node, cfg):
             high = [f for f in findings if f.get("severity") == "High"]
             audit("review", node, available=REVIEW_UNAVAILABLE is None, findings=len(findings), high=len(high))
             failures = [{"check": "review", "expected": "no High findings", "saw": f"{f['file']}: {f['summary']}"} for f in high]
-        report = None
-        if not failures:
+        if ahead and findings is not None:
+            for h in (report or {}).get("high") or []:
+                h["review_had_it"] = any(f.get("severity") == "High" and f.get("file") == h.get("file") for f in findings)
+            # Both read the same commit, so one round for the agent fixes what either of them found.
+            more, verdict_note = weigh_verdict(node, report, None if REVIEW_UNAVAILABLE else findings, result["tier"])
+            failures += more
+            if findings:
+                review_note += f" The review has {len(findings)} finding(s) the verifier did not weigh; read them on the PR."
+            review_note += verdict_note
+        elif not failures:
             report = verify(node, wt, cfg, findings)
             failures, verdict_note = weigh_verdict(node, report, findings, result["tier"])
             review_note += verdict_note

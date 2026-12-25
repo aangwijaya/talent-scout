@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from multiprocessing import Pool
@@ -239,6 +240,90 @@ class RunRecords(LedgerCase):
                         "the head never breaks a handoff")
         self.assertTrue(any("Started" in c for c in comments), "the human sees the node start")
         self.assertEqual(ledger.verify()[0], [])
+
+    def ui_run(self, review, ci=lambda: [], state=None, verdict=None, high=()):
+        """One process() of a UI node whose review runs beside CI and the verifier. Returns the calls in order."""
+        run, tmp = self.run, Path(self.dir, "wt")
+        tmp.mkdir(exist_ok=True)
+        handoff, calls = tmp / "h.md", []
+        state = state if state is not None else {"attempts": 0, "dead_ends": [], "saws": []}
+        run.AUTO = True
+        run.prepare = lambda node: tmp
+        run.load_state, run.save_state = lambda _id: state, lambda _id, _s: None
+        run.handoff_path = lambda _id: handoff
+        run._brief = types.SimpleNamespace(build=lambda node, note: calls.append(("brief", note)) or "brief")
+        run.run_agent = lambda *a, **k: (handoff.write_text(
+            "STATUS: done\nGOAL: g\nTRIED: t\nKNOWN: k\nNEXT: n\nNEVER: x\n"), (0, ""))[1]
+        run.gate = lambda node, wt, cfg, text, base=None: {"failures": [], "tier": 2}
+
+        def verify(node, wt, cfg, findings, ahead=False):
+            calls.append(("verify", ahead))
+            return {"verdict": verdict or "merge", "high": [dict(h) for h in high], "gaps": [], "summary": "ok"}
+        run.verify = verify
+        run.sh = lambda cmd, cwd=None, check=True, env=None: calls.append(cmd) or subprocess.CompletedProcess(
+            cmd, 0, "node/1-x\n", "")
+        run.wait_ci = lambda node, branch, cfg: calls.append("ci") or ci()
+        run.independent_review = review
+        node = self.node()
+        node.block["visual"] = "required"
+        run.process(node, {"max_attempts": 1, "automerge": [], "budget_usd": 6, "daily_budget_usd": 20})
+        return calls
+
+    def test_a_ui_node_is_reviewed_beside_ci_and_the_verifier(self):
+        started = Path(self.dir, "review-started")
+
+        def review(node, wt, cfg):
+            started.touch()
+            time.sleep(0.6)
+            return [{"severity": "Medium", "file": "a", "summary": "b"}]
+
+        def ci():
+            for _ in range(50):
+                if started.exists():
+                    return []
+                time.sleep(0.05)
+            self.fail("the review had not started while CI ran")
+        calls = self.ui_run(review, ci)
+        self.assertIn(("verify", True), calls)
+        records = {r["event"]: r for _, _, r in ledger.records()}
+        self.assertEqual((records["review"]["findings"], records["review"]["available"]), (1, True))
+        self.assertIn("did not weigh", records["ready"]["reason"])
+
+    def test_a_high_from_both_sides_goes_back_in_one_round(self):
+        self.ui_run(lambda *a: [{"severity": "High", "file": "a.ts", "summary": "from the review"}],
+                    high=[{"file": "b.ts", "summary": "from the verifier"}])
+        [last] = [c[-1] for c in self.gh_calls if "attempt budget spent" in str(c)][-1:]
+        self.assertIn("from the review", last)
+        self.assertIn("from the verifier", last)
+
+    def test_red_ci_cancels_the_review_and_skips_the_verifier(self):
+        def review(node, wt, cfg):
+            for _ in range(200):
+                if self.run.cancelled():
+                    raise self.run.Stop("cancelled")
+                time.sleep(0.05)
+        begun = time.time()
+        calls = self.ui_run(review, lambda: [{"check": "ci", "expected": "e", "saw": "failed: ['checks']", "links": []}])
+        self.assertLess(time.time() - begun, 8)
+        self.assertFalse([c for c in calls if c[0] == "verify"])
+        self.assertNotIn("review", [r["event"] for _, _, r in ledger.records()])
+
+    def test_a_review_process_that_dies_leaves_the_pr_to_the_human(self):
+        self.ui_run(lambda *a: os._exit(3))
+        records = {r["event"]: r for _, _, r in ledger.records()}
+        self.assertFalse(records["review"]["available"])
+        self.assertIn("ended without a result", records["ready"]["reason"])
+
+    def test_the_same_red_commit_gets_its_failed_jobs_run_again(self):
+        link = "https://github.com/o/r/actions/runs/77/job/1"
+        rerun = ["gh", "run", "rerun", "77"]
+        state = {"attempts": 0, "dead_ends": [], "saws": [], "ci_red": {"head": "node/1-x", "links": [link]}}
+        calls = self.ui_run(lambda *a: [], state=state)
+        [at] = [i for i, c in enumerate(calls) if c[:4] == rerun]
+        self.assertLess(at, calls.index("ci"))
+        self.assertIsNone(state["ci_red"], "green now")
+        state["ci_red"], state["attempts"] = {"head": "another commit", "links": [link]}, 0
+        self.assertFalse([c for c in self.ui_run(lambda *a: [], state=state) if c[:4] == rerun])
 
     def test_escalation_and_hand_back_count_as_interventions(self):
         self.run.escalate(self.node(), "the same SAW came back twice")
