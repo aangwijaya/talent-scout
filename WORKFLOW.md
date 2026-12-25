@@ -169,13 +169,17 @@ Nodes start from and merge into the integration branch, `dev`, the default branc
 - the independent review found no High;
 - the verifier says `merge`.
 
-The verifier runs after the review in a fresh copy of the branch inside the sandbox, so its sabotage never reaches your worktree. It posts its verdict on the PR, and `verify` goes into the ledger. Everything else waits for you with the reason in the handoff:
+The verifier runs after the review (beside it for a node that needs visual approval, see below) in a fresh copy of the branch inside the sandbox, so its sabotage never reaches your worktree. It posts its verdict on the PR, and `verify` goes into the ledger. Everything else waits for you with the reason in the handoff:
 - tier 3;
 - a verdict other than `merge`;
 - no verdict;
 - tier 2 while auto-merge is off.
 
 A High the verifier confirms goes back to the agent like a review High.
+
+**Review beside the verifier.** A node that needs visual approval always waits for you. Its review therefore starts with the push and runs beside CI and the verifier. The verifier does not weigh those findings, so the ready message says how many to read on the PR. Highs from both go back to the agent in one round. Red CI cancels the review. When less than two full runs are left in the day's budget, the two run one after the other. Every node that can merge by itself keeps the old order.
+
+**Red CI.** The agent gets the lines of the failed jobs' logs that say what broke. When it pushes nothing new, the failed jobs run again once, which finds a flaky test.
 
 **Escaped High.** A High the review missed, found by the verifier or by you (`ops/report --note NODE escaped-high "…"`), turns tier 2 auto-merge off. `ops/report` shows it, and `ops/report --automerge on` turns it back on.
 

@@ -121,7 +121,7 @@ def rearm(node, cfg):
         return False
     state = run.load_state(node.id)
     run.audit("rearmed", node, by=actor, after=handover, attempts_before=state.get("attempts", 0))
-    run.save_state(node.id, {"attempts": 0, "saws": [], "dead_ends": state.get("dead_ends", []),
+    run.save_state(node.id, {"attempts": 0, "saws": [], "dead_ends": state.get("dead_ends", []), "ci_red": state.get("ci_red"),
                              **({"feedback": state["feedback"]} if state.get("feedback") else {})})
     run.gh("issue", "edit", str(node.number), "-R", REPOS[node.repo], "--remove-label", "needs:human")
     node.labels = [l for l in node.labels if l != "needs:human"]

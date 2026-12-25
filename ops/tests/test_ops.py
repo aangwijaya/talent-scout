@@ -7,6 +7,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import threading
 import time
 import unittest
@@ -562,6 +563,31 @@ class KillSwitch(unittest.TestCase):
             finally:
                 os.environ["PATH"] = old_path
             self.assertLess(time.time() - started, 15)
+
+    def test_red_ci_tells_the_worker_what_failed(self):
+        run = load_script("run")
+        log = ("checks\tRun e2e\t2026-12-24T18:23:50.1Z  ✓  1 [desktop] › a.e2e.ts:3:1 › fine (1.2s)\n"
+               "checks\tRun e2e\t2026-12-24T18:23:51.1Z \x1b[31m  1) [desktop] › smoke.e2e.ts:1829:2 › X pill \x1b[39m\n"
+               "checks\tRun e2e\t2026-12-24T18:23:51.2Z     Error: expect(locator).toBeVisible() failed\n"
+               "checks\tRun e2e\t2026-12-24T18:23:51.3Z     nothing to see\n")
+        checks = [{"name": "checks", "bucket": "fail", "link": "https://github.com/o/r/actions/runs/77/job/1"},
+                  {"name": "contract", "bucket": "pass", "link": ""}]
+        asked = []
+
+        def sh(cmd, cwd=None, check=True, env=None):
+            asked.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(checks) if "checks" in cmd else log, "")
+        run.sh, run.gh_env, run.time = sh, lambda *a: {}, SimpleNamespace(time=time.time, sleep=lambda s: None)
+        [failure] = run.wait_ci(node(1), "node/1-x", {"ci_wait_min": 1})
+        self.assertEqual(failure["saw"], "failed: ['checks']")
+        self.assertIn(["gh", "run", "view", "77"], [c[:4] for c in asked])
+        text = run.feedback([failure], {"fence": ["src/*"]}, [])
+        self.assertIn("smoke.e2e.ts:1829:2 › X pill", text)
+        self.assertIn("toBeVisible() failed", text)
+        self.assertNotIn("nothing to see", text)
+        self.assertNotIn("\x1b", text)
+        same = {**failure, "detail": "another log"}
+        self.assertEqual(run.saw_key([failure]), run.saw_key([same]), "the log does not hide a repeated failure")
 
     def test_a_stalled_review_is_reported_on_the_pr_instead_of_blocking(self):
         run = load_script("run")

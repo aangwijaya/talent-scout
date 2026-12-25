@@ -307,7 +307,8 @@ class Rearm(ServiceCase):
     def escalate(self, num=1, labels=("run", "status:in-progress"), **kw):
         node = make_node(num, labels=labels, **kw)
         self.add(node)
-        self.states[node.id] = {"attempts": 3, "saws": ["a", "b"], "dead_ends": ["tried x"], "feedback": "EXPECTED"}
+        self.states[node.id] = {"attempts": 3, "saws": ["a", "b"], "dead_ends": ["tried x"], "feedback": "EXPECTED",
+                                "ci_red": {"head": "abc", "links": ["l"]}}
         self.service.run.escalate(node, "attempt budget spent")
         return node
 
@@ -331,6 +332,7 @@ class Rearm(ServiceCase):
         state = self.states["client#1"]
         self.assertEqual((state["attempts"], state["saws"]), (0, []))
         self.assertEqual((state["dead_ends"], state["feedback"]), (["tried x"], "EXPECTED"), "the lessons stay")
+        self.assertEqual(state["ci_red"]["head"], "abc", "so an unchanged red commit gets its failed jobs run again")
         self.assertNotIn("needs:human", node.labels)
         self.assertEqual(self.github.removed("needs:human"), ["1"])
         [record] = self.events("rearmed")
