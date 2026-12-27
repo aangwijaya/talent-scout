@@ -35,7 +35,7 @@ def message(text):
 class CodexWorker(unittest.TestCase):
     def setUp(self):
         self.node = SimpleNamespace(agent="codex", repo="client", block={})
-        self.cfg = {"codex_enabled": "true", "codex_model": "gpt-6.3-astra", "codex_effort": "medium"}
+        self.cfg = {"codex_enabled": "true", "codex_model": "gpt-6.2-sol", "codex_effort": "medium"}
 
     def test_only_explicit_client_opt_in(self):
         self.assertFalse(worker.eligible(self.node, {}))
@@ -67,7 +67,7 @@ class CodexWorker(unittest.TestCase):
 
     def test_model_and_effort_are_always_named(self):
         command = worker.command(self.cfg, "/tmp/handoff")
-        self.assertEqual(command[command.index("--model") + 1], "gpt-6.3-astra")
+        self.assertEqual(command[command.index("--model") + 1], "gpt-6.2-sol")
         self.assertEqual(command[command.index("--effort") + 1], "medium")
         self.assertIn("--json", command)
         self.assertIn("--strict-config", command)
@@ -77,7 +77,7 @@ class CodexWorker(unittest.TestCase):
 
     def test_the_repo_config_pins_a_model_for_client_nodes_only(self):
         cfg = lib.config()
-        self.assertEqual((cfg["codex_model"], cfg["codex_effort"]), ("gpt-6.3-astra", "medium"))
+        self.assertEqual((cfg["codex_model"], cfg["codex_effort"]), ("gpt-6.2-sol", "medium"))
         self.assertTrue(worker.eligible(self.node, cfg))
         self.node.repo = "server"
         self.assertFalse(worker.eligible(self.node, cfg))
