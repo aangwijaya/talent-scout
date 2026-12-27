@@ -179,9 +179,46 @@ class Events(unittest.TestCase):
                             {"type": "turn.completed", "usage": {}})
         self.assertIsNone(worker.failure(seen, 0))
 
+    def test_usage_goes_to_the_ledger_under_its_own_names(self):
+        command = {"type": "item.completed", "item": {"type": "command_execution", "command": "ls", "exit_code": 0}}
+        turn = lambda n: {"type": "turn.completed", "usage": {"input_tokens": n, "cached_input_tokens": n - 1,
+                                                              "output_tokens": 2, "reasoning_output_tokens": 1}}
+        seen, log = self.read(command, turn(10), command, turn(30))
+        # Each turn reports the run's total, so the last one counts and they are not added up.
+        self.assertEqual(seen["usage"], {"commands": 2, "tokens_in": 30, "tokens_cached": 29, "tokens_out": 2,
+                                         "tokens_reasoning": 1})
+        self.assertIn("30 in (29 cached), 2 out", log)
+
+    def test_missing_usage_stays_unknown(self):
+        seen, _ = self.read({"type": "turn.completed", "usage": {"input_tokens": 5, "output_tokens": None}})
+        self.assertEqual(seen["usage"], {"tokens_in": 5})
+        self.assertEqual(self.read({"type": "turn.completed"})[0]["usage"], {})
+
     def test_an_exit_without_a_message_still_fails(self):
         seen, _ = self.read("not json", "[1]")
         self.assertIn("exited 1", worker.failure(seen, 1))
+
+
+class Total(unittest.TestCase):
+    def attempt(self, node="client#189", agent="codex", **fields):
+        return {"event": "attempt", "node": node, "agent": agent, **fields}
+
+    def test_every_attempt_counts_also_before_a_rearm(self):
+        records = [self.attempt(tokens_in=8_275_878, tokens_out=18_477, commands=91),
+                   {"event": "rearmed", "node": "client#189"},
+                   self.attempt(tokens_in=18_012_573, tokens_cached=17_000_000, tokens_out=52_241, commands=113),
+                   self.attempt(stopped="time budget spent"),
+                   self.attempt(node="client#190", tokens_in=1), self.attempt(agent="claude"),
+                   {"event": "review.run", "node": "client#189", "agent": "claude"}]
+        total = worker.total(records, "client#189")
+        self.assertEqual((total["attempts"], total["measured"], total["commands"]), (3, 2, 204))
+        self.assertEqual((total["tokens_in"], total["tokens_out"]), (26_288_451, 70_718))
+        self.assertEqual(worker.total_text(total), "Codex so far: 3 attempts, 26.3M tokens in (17.0M cached), 71k out; "
+                                                   "1 of them without a token count.")
+
+    def test_old_records_and_other_agents(self):
+        self.assertIn("tokens not recorded", worker.total_text(worker.total([self.attempt(cost_usd=6)], "client#189")))
+        self.assertEqual(worker.total_text(worker.total([self.attempt(agent="claude")], "client#189")), "")
 
 
 class RunCodex(unittest.TestCase):
@@ -194,11 +231,11 @@ class RunCodex(unittest.TestCase):
         (root / "bin").mkdir()
         fake = root / "bin" / "codex"
         lines = "\n".join(json.dumps(e) for e in events)
-        fake.write_text(f"#!/bin/sh\ncat > /dev/null\n{script}\ncat <<'EOF'\n{lines}\nEOF\nexit {code}\n")
+        fake.write_text(f"#!/bin/sh\ncat > '{root}/prompt'\n{script}\ncat <<'EOF'\n{lines}\nEOF\nexit {code}\n")
         fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
         self.run = load_run()
         self.run.STATE, self.run.HANDOFF_DIR = root, root / "handoff"
-        self.wt = fakes.git_worktree(root / "repos", "client-9")
+        self.wt, self.prompt = fakes.git_worktree(root / "repos", "client-9"), root / "prompt"
         cfg = {"timeout_min": 1, "budget_usd": 6, "codex_enabled": "true", "codex_model": "m", "codex_effort": "medium"}
         with patch.dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}"), \
                 patch.object(creds, "read", return_value=LOGIN):
@@ -241,10 +278,23 @@ class RunCodex(unittest.TestCase):
             self.run_codex([{"type": "turn.failed", "error": {"message": "no such model"}}], code=1)
         self.assertEqual(type(caught.exception).__name__, "Stop")
         self.assertEqual(self.run.LAST_COST, 6.0)
+        # What it was asked to use is known; its tokens are not, and are not written down as zero.
+        self.assertEqual(self.run.LAST_USAGE, {"model": "m", "effort": "medium", "commands": 0})
 
     def test_talk_about_rate_limits_is_not_a_quota(self):
         code, text = self.run_codex([message("I handled the 429 rate limit state"), {"type": "turn.completed", "usage": {}}])
         self.assertEqual((code, text), (0, "I handled the 429 rate limit state"))
+
+    def test_a_run_keeps_its_model_and_tokens(self):
+        self.run_codex([message("done"), {"type": "turn.completed", "usage": {"input_tokens": 7, "output_tokens": 3}}])
+        self.assertEqual(self.run.LAST_USAGE, {"model": "m", "effort": "medium", "commands": 0, "tokens_in": 7, "tokens_out": 3})
+
+    def test_only_codex_gets_the_quota_rules_and_they_keep_the_full_suites(self):
+        self.assertRegex(worker.BRIEF, r"run each full suite the repo asks for once, `pnpm test:e2e` included")
+        self.assertIn("last full run must be on the code you hand over", worker.BRIEF)
+        self.run_codex([message("done"), {"type": "turn.completed", "usage": {}}])
+        self.assertTrue(self.prompt.read_text().startswith("p" + worker.BRIEF))
+        self.assertNotIn("quota is spent", (lib.OPS / "prompts" / "worker.md").read_text())
 
     def test_changes_come_back_as_a_commit(self):
         self.run_codex([message("done"), {"type": "turn.completed", "usage": {}}], script="echo new > new.txt")

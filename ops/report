@@ -15,6 +15,7 @@ from datetime import datetime
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 import budget
+import codex_worker
 import ledger
 import merge_policy
 from lib import REPOS, config, gh
@@ -26,7 +27,7 @@ WINDOW = 10
 
 
 def summarize(records):
-    nodes = {}
+    records, nodes = list(records), {}
     for r in records:
         if not r.get("node"):
             continue
@@ -65,6 +66,8 @@ def summarize(records):
                 n["interventions"] += 1
             elif r.get("kind") == "escaped-high":
                 n["escaped_high"] += 1
+    for n in nodes.values():
+        n["codex"] = codex_worker.total(records, n["node"])
     return list(nodes.values())
 
 
@@ -75,13 +78,17 @@ def minutes(n):
 
 def table(rows):
     out = ["| Node | Tier | Attempts | 1st gate | CI red | Review High | Escaped High | Gaps | Interventions "
-           "| Cost | Min | Outcome |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+           "| Cost | Codex tokens in / cached / out | Min | Outcome |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for n in rows:
         first = {True: "pass", False: "fail", None: "-"}[n["first_gate"]]
         cost = f"${n['cost']:.2f}" if n["cost"] is not None else "-"
+        c = n["codex"]
+        tokens = f"{c['tokens_in']} / {c['tokens_cached']} / {c['tokens_out']}" if c["measured"] else "-"
+        if c["measured"] and c["measured"] < c["attempts"]:
+            tokens += f" ({c['measured']} of {c['attempts']} attempts)"
         outcome = f"merged by {n['merged_by']}" if n["outcome"] == "merged" and n["merged_by"] else n["outcome"]
         out.append(f"| {n['node']} | {n['tier'] or '-'} | {n['attempts']} | {first} | {n['ci_red']} | {n['high']} "
-                   f"| {n['escaped_high']} | {n['gaps']} | {n['interventions']} | {cost} | {minutes(n)} | {outcome} |")
+                   f"| {n['escaped_high']} | {n['gaps']} | {n['interventions']} | {cost} | {tokens} | {minutes(n)} | {outcome} |")
     return "\n".join(out)
 
 
