@@ -69,6 +69,8 @@ Models are pinned in `ops/tiers.yaml`: `claude_model` and `claude_effort` for Cl
 - Claude now prints its result as JSON (`--output-format json`), so its cost is recorded like OpenCode's. A Claude run stopped before it finished (time, `ops/stop`) is counted at its whole allowance, the most it could have spent, and the record says `cost_estimated`.
 - Reported cost is what the agent says the run would cost at API prices. On a subscription plan it is a measure of use, not a bill.
 
+**Codex tokens.** The ChatGPT plan reports no dollars, so a Codex attempt counts as its whole allowance (`cost_estimated`). Its real use is in tokens: `ops/report` adds them up per node over every attempt, also those before a re-arm, and the handover comment shows the same total. Cached input is part of the input, and a run that was stopped has no token count. Tokens don't show how much of the plan's quota is left. The brief of a Codex run also tells it to run targeted tests while it works and each full suite once at the end (`BRIEF` in `ops/codex_worker.py`); the gate, CI and the verifier check the same as before.
+
 **Quota pause.** When an agent's plan or API says the quota is gone ("you've hit your limit", 429, rate limit), the run is handed back and that agent is paused.
 - The pause lasts until the reset the message names, plus 2 minutes, or `quota_pause_min` (60) when it names none.
 - The attempt is given back, so a quota never spends `max_attempts`.
@@ -142,7 +144,7 @@ Like the planning skills, they need a human, so a headless agent must never load
 ## Audit ledger
 
 `ops/run` appends one record per step to the audit ledger (`ops/ledger.py`):
-- `run.started`, `attempt` (with cost and refused egress, or why it was stopped), and `gate` (tier, pass, failed checks);
+- `run.started`, `attempt` (with cost, duration and refused egress, or why it was stopped; for Codex also the model and effort asked for, commands and tokens), and `gate` (tier, pass, failed checks);
 - `pr.opened`, `ci`, `review.run` (the reviewer's cost), and `review` (finding and High counts);
 - `queue.paused` and `queue.resumed` (which agent, why, until when, and who ended it), and `dispatch.busy`;
 - `dispatched` (by whom), `dispatch.refused` (why), `interrupted`, and `stop.hold`, `stop.now` and `stop.resumed`;

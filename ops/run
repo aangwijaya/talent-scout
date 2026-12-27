@@ -49,6 +49,7 @@ REVIEW_UNAVAILABLE = None  # why the last independent review returned no finding
 VERIFY_UNAVAILABLE = None  # why the last verification returned no verdict
 CANCEL = None  # set only in the process that reviews ahead: an event that stops its agent
 LAST_COST = None  # what the last agent run spent, in USD, as the agent reported it
+LAST_USAGE = {}  # a Codex run's model, effort, commands and tokens (codex_worker.usage_of)
 LAST_COST_ESTIMATED = False  # True when a stopped Claude run is counted at its whole allowance (it reports only at the end)
 CLAUDE_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep", "Bash(pnpm:*)", "Bash(go:*)", "Bash(gofmt:*)",
                 "Bash(git add:*)", "Bash(git commit:*)", "Bash(git status:*)", "Bash(git diff:*)",
@@ -178,8 +179,8 @@ def claude_result(text, code):
 
 
 def run_agent(agent, prompt, wt, cfg, read_only=False, verify=False):
-    global LAST_AGENT_ERROR, LAST_EGRESS_REFUSED, LAST_COST, LAST_COST_ESTIMATED
-    LAST_AGENT_ERROR, LAST_EGRESS_REFUSED, LAST_COST, LAST_COST_ESTIMATED = None, [], None, False
+    global LAST_AGENT_ERROR, LAST_EGRESS_REFUSED, LAST_COST, LAST_COST_ESTIMATED, LAST_USAGE
+    LAST_AGENT_ERROR, LAST_EGRESS_REFUSED, LAST_COST, LAST_COST_ESTIMATED, LAST_USAGE = None, [], None, False, {}
     HANDOFF_DIR.mkdir(parents=True, exist_ok=True)
     container.mode(cfg)
     repo = Path(wt).name.split("-")[0]
@@ -196,6 +197,8 @@ def run_agent(agent, prompt, wt, cfg, read_only=False, verify=False):
             cmd = codex_worker.command(cfg, HANDOFF_DIR)
         except ValueError as error:
             raise Stop(str(error)) from None
+        LAST_USAGE = codex_worker.usage_of(cfg)
+        prompt += codex_worker.BRIEF
         prompt += "\nYour .git is read-only: leave changes in the workspace, and the runner commits them after a successful handoff."
     elif agent == "claude":
         tools = ["Read", "Glob", "Grep"] if read_only else VERIFIER_TOOLS if verify else CLAUDE_TOOLS
@@ -217,7 +220,7 @@ def run_agent(agent, prompt, wt, cfg, read_only=False, verify=False):
     # run without a handoff, while a deny returns an error the agent can read and work around.
     outside = {"*": "deny", f"{go_mod_cache()}/**": "allow", f"{HANDOFF_DIR}/*": "allow"}
     log_path = STATE / f"{Path(wt).name}.log"
-    seen, partial = {"cost": 0.0, "text": []}, ""
+    seen, partial = {"cost": 0.0, "text": [], "usage": LAST_USAGE}, ""
     with tempfile.TemporaryDirectory() as tmp, open(log_path, "a") as log, contextlib.ExitStack() as stack:
         gh_config = Path(tmp, "gh")
         gh_config.mkdir()
@@ -382,7 +385,9 @@ def post_handoff(node, text):
 def escalate(node, reason, feedback_text="", event="escalated"):
     """Hand the node to the human: a decision is needed ("escalated") or a PR is ready to merge ("ready")."""
     audit(event, node, reason=reason[:500])
-    post_handoff(node, f"STATUS: needs_human\nNEXT: {reason}\nKNOWN: {feedback_text or 'see the run log'}")
+    used = codex_worker.total_text(codex_worker.total((r for _, _, r in ledger.records()), node.id))
+    post_handoff(node, f"STATUS: needs_human\nNEXT: {reason}\nKNOWN: {feedback_text or 'see the run log'}"
+                       + (f"\n\n{used}" if used else ""))
     gh("issue", "edit", str(node.number), "-R", REPOS[node.repo], "--add-label", "needs:human")
     if event == "escalated" and node.has("status:in-progress"):
         # Nothing runs it any more. Left in progress, the service would later take it for an interrupted run.
@@ -689,16 +694,19 @@ def process(node, cfg):
         state["attempts"] += 1
         save_state(node.id, state)
         handoff_file.unlink(missing_ok=True)
+        began = time.time()
         try:
             run_agent(node.agent, _brief.build(node, note), wt, {**cfg, "budget_usd": allowance})
         except Stop as stop:
             audit("attempt", node, attempt=state["attempts"], agent=node.agent, cost_usd=LAST_COST,
-                  cost_estimated=LAST_COST_ESTIMATED or None, stopped=str(stop)[:300])
+                  cost_estimated=LAST_COST_ESTIMATED or None, stopped=str(stop)[:300],
+                  duration_s=int(time.time() - began), **LAST_USAGE)
             if isinstance(stop, QuotaHit):
                 # Not the node's fault: the attempt is given back, so a quota can't spend max_attempts.
                 state["attempts"] -= 1
                 save_state(node.id, state)
             raise
+        duration = int(time.time() - began)
         if LAST_EGRESS_REFUSED:
             # A refusal is not a failure: the agent got an error and went on. It shows up in the retry's
             # DEAD ENDS, the posted handoff and ops/triage, where the human decides.
@@ -710,7 +718,7 @@ def process(node, cfg):
         text = handoff_file.read_text() if handoff_file.exists() else ""
         audit("attempt", node, attempt=state["attempts"], agent=node.agent, cost_usd=LAST_COST,
               cost_estimated=LAST_COST_ESTIMATED or None, status=parse_handoff(text).get("STATUS", "").split(" ")[0] or None,
-              error=LAST_AGENT_ERROR, egress_refused=LAST_EGRESS_REFUSED or None)
+              error=LAST_AGENT_ERROR, egress_refused=LAST_EGRESS_REFUSED or None, duration_s=duration, **LAST_USAGE)
         if not text and LAST_AGENT_ERROR:
             # Retrying cannot help while the API refuses every call.
             return escalate(node, f"the agent stopped: {LAST_AGENT_ERROR}")

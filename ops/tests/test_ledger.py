@@ -325,6 +325,33 @@ class RunRecords(LedgerCase):
         state["ci_red"], state["attempts"] = {"head": "another commit", "links": [link]}, 0
         self.assertFalse([c for c in self.ui_run(lambda *a: [], state=state) if c[:4] == rerun])
 
+    def test_a_codex_handover_shows_the_use_over_every_attempt(self):
+        run, node = self.run, self.node()
+        node.labels = ["agent:codex"]
+        ledger.append("attempt", node=node.id, agent="codex", tokens_in=2_000_000, tokens_out=9000)
+        ledger.append("rearmed", node=node.id)
+
+        def agent(*a, **k):
+            run.LAST_USAGE = {"model": "m", "effort": "medium", "commands": 4}
+            raise run.Stop("time budget spent")
+        run.run_agent, run.prepare = agent, lambda node: Path(self.dir)
+        run.load_state = lambda _id: {"attempts": 0, "dead_ends": [], "saws": []}
+        run.save_state, run.handoff_path = lambda *a: None, lambda _id: Path(self.dir, "none.md")
+        run._brief = types.SimpleNamespace(build=lambda node, note: "brief")
+        with self.assertRaises(run.Stop):
+            run.process(node, {"max_attempts": 3, "budget_usd": 6, "daily_budget_usd": 20})
+        stopped = [r for _, _, r in ledger.records()][-1]
+        self.assertEqual((stopped["model"], stopped["commands"], stopped["stopped"]), ("m", 4, "time budget spent"))
+        self.assertIn("duration_s", stopped)
+        self.assertNotIn("tokens_in", stopped)
+
+        run.escalate(node, "PR is green", event="ready")
+        body = [c[-1] for c in self.gh_calls if c[:2] == ("issue", "comment")][-1]
+        self.assertIn("Codex so far: 2 attempts, 2.0M tokens in", body)
+        self.assertEqual(lib.parse_handoff(body)["NEXT"], "PR is green")
+        [row] = load_script("report").summarize(r for _, _, r in ledger.records())
+        self.assertIn("| 2000000 / 0 / 9000 (1 of 2 attempts) |", load_script("report").table([row]))
+
     def test_escalation_and_hand_back_count_as_interventions(self):
         self.run.escalate(self.node(), "the same SAW came back twice")
         [record] = [r for _, _, r in ledger.records()]
