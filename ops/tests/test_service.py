@@ -379,6 +379,10 @@ class Rearm(ServiceCase):
         [record] = self.events("rearmed")
         self.assertEqual((record["by"], record["after"]), (HUMAN, "ready"))
         self.assertTrue(any("rework" in c for c in self.github.comments(1)))
+        # client#189: the red CI of an earlier attempt came back as "fix this and only this", so the
+        # worker left the whole rework undone.
+        self.assertNotIn("EXPECTED", self.states["client#1"]["feedback"])
+        self.assertIn("Rework", self.states["client#1"]["feedback"])
 
     def test_a_ready_contract_change_still_needs_the_approved_decision(self):
         node = self.ready(body="## Decision\nPending.\n\n" + BLOCK)

@@ -55,7 +55,7 @@ An issue without a block is reported as unmapped and never runs. `day:N` labels 
 7. **REVIEW**: for tier 2 and 3, a fresh session of the other agent sees only the issue and the diff. Its findings are posted on the PR.
 8. **MERGE or ESCALATE**, by tier. When a PR waits for you, the runner prints its link.
 
-On failure the agent gets `EXPECTED / SAW / FENCE / DEAD ENDS` and retries. If the same `SAW` returns twice, or the attempt budget is spent, the node goes to `needs:human` and back to `status:todo`. Fix what it needs (the issue, the fence), then add `run` again: the service runs it from attempt 1, and the last run's feedback and dead ends stay in the brief.
+On failure the agent gets `EXPECTED / SAW / FENCE / DEAD ENDS` and retries. If the same `SAW` returns twice, or the attempt budget is spent, the node goes to `needs:human` and back to `status:todo`. Fix what it needs (the issue, the fence), then add `run` again: the service runs it from attempt 1, and the last run's feedback and dead ends stay in the brief. A PR that was ready and is sent back gets the issue's rework section as its task instead of old feedback.
 
 Models are pinned in `ops/tiers.yaml`: `claude_model` and `claude_effort` for Claude, `opencode_model` and `opencode_effort` (sent as `--variant`) for OpenCode (`opencode models --verbose` lists the ids). They apply to both the worker and the reviewer role. Each agent call is limited by `timeout_min` and by its share of the budget (below): OpenCode is stopped when its cost events pass it, and Claude enforces it itself. Outside the worktree, agents may only write `ops/.state/handoff/` with their edit tools and read the Go module cache. Shell commands are not fenced this way.
 
